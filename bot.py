@@ -1,11 +1,13 @@
 import math
 import os
+from datetime import datetime, timezone
 import requests
 
 COINS = [c.strip().upper() for c in os.environ.get("COINS", "BTC,ETH,SOL,BNB,XRP,ADA,AVAX,LINK,DOT,LTC").split(",") if c.strip()]
 INTERVAL = os.environ.get("INTERVAL", "4h")
 CAPITAL = float(os.environ.get("CAPITAL", "1000"))
 RISK_PCT = float(os.environ.get("RISK_PCT", "1"))
+SUMMARY = os.environ.get("SUMMARY", "1") == "1"
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 BASE = "https://api.mexc.com/api/v3/klines"
@@ -52,9 +54,11 @@ def std(a, n, i):
 
 def analyze(coin):
     sym = coin + "USDT"
+    res = {"trend": False, "ok": False, "msg": None}
     d1 = klines(sym, "1d", 300)
     if len(d1) < 200 or d1[-1]["c"] <= ema([x["c"] for x in d1], 200)[-1]:
-        return None
+        return res
+    res["trend"] = True
     d = klines(sym, INTERVAL, 200)
     c = [x["c"] for x in d]
     h = [x["h"] for x in d]
@@ -67,37 +71,51 @@ def analyze(coin):
     breakout = c[n] > max(h[n - 20:n])
     volume = v[n] > 1.5 * sma(v, 20, n - 1)
     if not (squeeze and breakout and volume):
-        return None
+        return res
     entry = c[n]
     stop = entry - 1.5 * a14[n]
     risk = entry - stop
     target = entry + 2 * risk
     size = CAPITAL * RISK_PCT / 100 / risk
-    return (f"🔔 {coin}/USDT ({INTERVAL})\n"
-            f"الدخول: {entry:.6g}\n"
-            f"الوقف: {stop:.6g} (-{risk / entry * 100:.2f}%)\n"
-            f"الهدف: {target:.6g} (عائد/مخاطرة 1:2)\n"
-            f"الحجم: {size:.6g} وحدة = {size * entry:.2f}$")
+    res["ok"] = True
+    res["msg"] = (f"🔔 {coin}/USDT ({INTERVAL})\n"
+                  f"الدخول: {entry:.6g}\n"
+                  f"الوقف: {stop:.6g} (-{risk / entry * 100:.2f}%)\n"
+                  f"الهدف: {target:.6g} (عائد/مخاطرة 1:2)\n"
+                  f"الحجم: {size:.6g} وحدة = {size * entry:.2f}$")
+    return res
 
 
 def main():
     if os.environ.get("TEST") == "1":
         send("✅ البوت يعمل ويتصل بتيليجرام.")
-    msgs, errors = [], []
+    scanned, uptrend, signals, errors = 0, 0, [], []
     for coin in COINS:
         try:
-            m = analyze(coin)
-            if m:
-                msgs.append(m)
+            r = analyze(coin)
+            scanned += 1
+            if r["trend"]:
+                uptrend += 1
+            if r["ok"]:
+                signals.append(r["msg"])
         except Exception as e:
-            errors.append(f"{coin}: {e}")
-    for m in msgs:
+            errors.append(coin)
+            print(f"{coin}: {e}")
+    for m in signals:
         send(m + "\n\n⚠️ راجع الأخبار الكبرى قبل الدخول. ليست توصية مالية.")
-    print(f"إشارات: {len(msgs)} | أخطاء: {len(errors)}")
-    for e in errors:
-        print(e)
-    if len(errors) == len(COINS):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    print(f"فُحص: {scanned}/{len(COINS)} | صاعدة: {uptrend} | إشارات: {len(signals)} | أخطاء: {len(errors)}")
+    if scanned == 0:
+        send(f"⚠️ فشل الفحص ({now}): تعذّر جلب بيانات كل العملات.")
         raise SystemExit("فشل جلب البيانات لكل العملات")
+    if SUMMARY:
+        text = (f"📊 تم الفحص ({INTERVAL}) - {now}\n"
+                f"العملات المفحوصة: {scanned} من {len(COINS)}\n"
+                f"في اتجاه صاعد: {uptrend}\n")
+        text += f"🔔 عدد الفرص: {len(signals)}" if signals else "لا توجد فرصة الآن."
+        if errors:
+            text += f"\n⚠️ تعذّر فحص: {', '.join(errors)}"
+        send(text)
 
 
 main()
